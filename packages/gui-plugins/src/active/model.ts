@@ -79,6 +79,13 @@ const slug = (value: string) => {
   return `${base.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 40)}-${hash.toString(16)}`
 }
 
+/** Whether `dir` is `root` or inside it. */
+const contains = (root: string, dir: string) => {
+  const base = root.replace(/[\\/]+$/, "")
+
+  return dir === base || dir.startsWith(base + "/") || dir.startsWith(base + "\\")
+}
+
 const projectName = (directory: string) => directory.split(/[\\/]/).filter(Boolean).pop() ?? directory
 
 /** Where each record lives, relative to the records folder. */
@@ -183,10 +190,16 @@ export function createActive(ctx: SetupContext<typeof Active>) {
     if (info?.parentID) return
 
     const existing = record(ref.key)
-    const root = project ?? existing?.project ?? dir
+    // Right after a repository is first opened the app can report a stale project, such as the home folder, so
+    // keep only a root that contains the session, and let a deeper one replace it once the project loads.
+    const valid = project && contains(project, dir) ? project : undefined
+    const root =
+      existing && (!valid || !contains(existing.project, valid) || existing.project === valid)
+        ? existing.project
+        : (valid ?? dir)
     const title = info?.title ?? existing?.title ?? "Untitled session"
 
-    if (existing && existing.title === title && existing.directory === dir) return ref.key
+    if (existing && existing.title === title && existing.directory === dir && existing.project === root) return ref.key
 
     const start =
       !existing &&
@@ -201,6 +214,7 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       if (current) {
         current.title = title
         current.directory = dir
+        current.project = root
 
         return
       }
@@ -361,7 +375,8 @@ export function createActive(ctx: SetupContext<typeof Active>) {
 
   /** Runs when the user sends a prompt in a session (the host's prompt gate). Never delays the send. */
   const prompted = (ref: SessionRef) => {
-    const key = track(ref)
+    const here = untrack(current)
+    const key = here?.key === ref.key ? track(here, here.directory, here.project?.worktree) : track(ref)
 
     if (!key || !active(key)) return
 
@@ -722,6 +737,20 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       replace(card.id, { ...card, status: "failed" })
     }
   }
+
+  // The routed session's project can load after the session itself; refile its record once it does.
+  createKeyed(
+    () => {
+      const session = current()
+
+      return session?.project ? `${session.key}\n${session.project.worktree}` : undefined
+    },
+    () => {
+      const session = untrack(current)
+
+      if (session) track(session, session.directory, session.project?.worktree)
+    },
+  )
 
   // Each time the user lands in a session: deliver an accepted draft, clear what the visit answers, and offer the
   // day's first refresher.
