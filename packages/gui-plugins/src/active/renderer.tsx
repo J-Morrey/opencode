@@ -34,7 +34,7 @@ const setup: Plugin.Setup<typeof Active> = (ctx) => {
   // Dev builds only: lets an end-to-end driver reach the plugin and the servers.
   if (import.meta.env.DEV) {
     Object.assign(globalThis, { __active: { ctx, model } })
-    onCleanup(() => Reflect.deleteProperty(globalThis, "__active"))
+    onCleanup(() => Object.assign(globalThis, { __active: undefined }))
   }
 
   // Sending a prompt starts a suggestion; it never holds the send.

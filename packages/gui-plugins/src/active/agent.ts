@@ -3,6 +3,8 @@
  * Nothing here reaches a coding session; the coding agent only ever sees a draft the user chose to send.
  */
 
+import { Option, Schema } from "effect"
+
 /** Sends one prompt to the Active Mode model and returns its text. */
 export type Generate = (prompt: string, signal?: AbortSignal) => Promise<string>
 
@@ -55,13 +57,31 @@ export interface Suggestion {
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max)}…`)
 
+const speaker: Record<DigestLine["role"], string> = { user: "USER", assistant: "AGENT", tool: "TOOL" }
+
+/** The model's duration estimate. */
+const Estimate = Schema.Struct({ minutes: Schema.optional(Schema.Number) })
+
+const field = Schema.optional(Schema.NullOr(Schema.String))
+
+/** The model's suggestion; a field of the wrong type drops the whole suggestion. */
+const Reply = Schema.Struct({
+  action: Schema.optional(Schema.Literals(["open_session", "new_session", "fork_session", "none"])),
+  session: field,
+  project: field,
+  headline: field,
+  reason: field,
+  prompt: field,
+  refresher: Schema.optional(Schema.NullOr(Schema.Boolean)),
+})
+
 /** The transcript lines as plain text, newest last, within a character budget kept from the end. */
 export function formatDigest(lines: readonly DigestLine[], budget: number) {
   const out: string[] = []
   let used = 0
 
   for (const line of lines.toReversed()) {
-    const text = `${line.role === "user" ? "USER" : line.role === "assistant" ? "AGENT" : "TOOL"}: ${line.text}`
+    const text = `${speaker[line.role]}: ${line.text}`
 
     if (used + text.length > budget) break
     out.push(text)
@@ -71,20 +91,14 @@ export function formatDigest(lines: readonly DigestLine[], budget: number) {
   return out.toReversed().join("\n")
 }
 
-/** The first JSON object in a reply, tolerating code fences and prose around it. */
-export function parseJson(text: string): Record<string, unknown> | undefined {
+/** The first JSON object in a reply, tolerating code fences and prose around it, decoded with `schema`. */
+export function parseJson<A>(text: string, schema: Schema.Codec<A, unknown>): A | undefined {
   const start = text.indexOf("{")
   const end = text.lastIndexOf("}")
 
   if (start < 0 || end <= start) return undefined
 
-  try {
-    const value: unknown = JSON.parse(text.slice(start, end + 1))
-
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
-  } catch {
-    return undefined
-  }
+  return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(schema))(text.slice(start, end + 1)))
 }
 
 /** The text between `<tag>` and `</tag>`, trimmed; undefined when the tag is missing. */
@@ -93,8 +107,6 @@ export function section(text: string, tag: string) {
 
   return match?.[1]?.trim()
 }
-
-const str = (value: unknown) => (typeof value === "string" ? value : "")
 
 /** Expected wait bands, from the scope: they steer how much context the suggested work may ask of the user. */
 export function band(minutes: number) {
@@ -125,7 +137,7 @@ export async function estimate(generate: Generate, input: { prompt: string; cont
     signal,
   )
 
-  const minutes = Number(parseJson(reply)?.["minutes"])
+  const minutes = parseJson(reply, Estimate)?.minutes ?? Number.NaN
 
   return Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes, 240) : 5
 }
@@ -198,18 +210,16 @@ export async function suggest(
     signal,
   )
 
-  const json = parseJson(reply)
-  const action = str(json?.["action"])
+  const json = parseJson(reply, Reply)
 
   return {
-    action:
-      action === "open_session" || action === "new_session" || action === "fork_session" ? action : "none",
-    session: str(json?.["session"]) || undefined,
-    project: str(json?.["project"]) || undefined,
-    headline: str(json?.["headline"]),
-    reason: str(json?.["reason"]),
-    prompt: str(json?.["prompt"]),
-    refresher: json?.["refresher"] === true,
+    action: json?.action ?? "none",
+    session: json?.session || undefined,
+    project: json?.project || undefined,
+    headline: json?.headline ?? "",
+    reason: json?.reason ?? "",
+    prompt: json?.prompt ?? "",
+    refresher: json?.refresher === true,
   }
 }
 

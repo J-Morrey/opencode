@@ -4,6 +4,8 @@ import * as Agent from "./agent"
 import type Active from "./index"
 import type { ActiveModel, Card } from "./model"
 
+const acceptLabel = { fork_session: "card.fork", new_session: "card.new", open_session: "card.open" } as const
+
 /** The one card Active Mode shows at a time, at the window's lower right. */
 export default function ActiveCard(props: { model: ActiveModel }) {
   const ctx = usePlugin<typeof Active>()
@@ -42,11 +44,7 @@ export default function ActiveCard(props: { model: ActiveModel }) {
                       variant="contrast"
                       onClick={() => void props.model.accept(suggestion())}
                     >
-                      {suggestion().target.action === "fork_session"
-                        ? ctx.t("card.fork")
-                        : suggestion().target.action === "new_session"
-                          ? ctx.t("card.new")
-                          : ctx.t("card.open")}
+                      {ctx.t(acceptLabel[suggestion().target.action])}
                     </ui.Button>
                   </div>
                 </>

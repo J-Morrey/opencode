@@ -159,10 +159,10 @@ export function createActive(ctx: SetupContext<typeof Active>) {
 
     // The server's model list can still be loading on the first call after the app sits idle, which fails as
     // "model not found"; one retry a moment later covers it.
-    const reply = await call().catch(async (error: unknown) => {
-      if (signal?.aborted) throw error
+    const reply = await call().catch(async (cause: unknown) => {
+      if (signal?.aborted) throw cause
 
-      console.warn("[active] model call failed, retrying", error)
+      console.warn("[active] model call failed, retrying", cause)
       await new Promise((done) => setTimeout(done, 1500))
 
       return call()
@@ -199,13 +199,16 @@ export function createActive(ctx: SetupContext<typeof Active>) {
     if (info?.parentID) return
 
     const existing = record(ref.key)
+
     // Right after a repository is first opened the app can report a stale project, such as the home folder, so
     // keep only a root that contains the session, and let a deeper one replace it once the project loads.
     const valid = project && contains(project, dir) ? project : undefined
+
     const root =
       existing && (!valid || !contains(existing.project, valid) || existing.project === valid)
         ? existing.project
         : (valid ?? dir)
+
     const title = info?.title ?? existing?.title ?? "Untitled session"
 
     if (existing && existing.title === title && existing.directory === dir && existing.project === root) return ref.key
@@ -336,7 +339,7 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       })
       setRevision((value) => value + 1)
       console.info(`[active] records updated for "${item.title}" in ${Math.round(performance.now() - started)} ms`)
-    }).catch((error: unknown) => console.warn("[active] record update failed", error))
+    }).catch((cause: unknown) => console.warn("[active] record update failed", cause))
   }
 
   // --- After a prompt ----------------------------------------------------------------------------------------
@@ -463,9 +466,9 @@ export function createActive(ctx: SetupContext<typeof Active>) {
         suggestion,
       )
       replace(thinking.id, resolve(key, item.server, suggestion, others, projects, ms))
-    })().catch((error: unknown) => {
+    })().catch((cause: unknown) => {
       if (signal.aborted) return
-      console.warn("[active] suggestion failed", error)
+      console.warn("[active] suggestion failed", cause)
       dismiss(thinking.id)
     })
   }
@@ -565,8 +568,8 @@ export function createActive(ctx: SetupContext<typeof Active>) {
     }
 
     // Fork: a new session with the same history, for a side discussion that leaves the original untouched.
-    const forked = await ref.client.session.fork({ sessionID: item.id }).catch((error: unknown) => {
-      ctx.toast.show({ variant: "error", title: ctx.t("toast.forkFailed"), description: String(error) })
+    const forked = await ref.client.session.fork({ sessionID: item.id }).catch((cause: unknown) => {
+      ctx.toast.show({ variant: "error", title: ctx.t("toast.forkFailed"), description: String(cause) })
     })
 
     if (!forked) return

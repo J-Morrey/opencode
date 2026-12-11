@@ -1,15 +1,19 @@
 import { describe, expect, test } from "bun:test"
+import { Schema } from "effect"
 import { band, duration, estimate, formatDigest, parseJson, section, suggest } from "./agent"
 
 describe("parseJson", () => {
+  const Reply = Schema.Struct({ minutes: Schema.Number, why: Schema.String })
+
   test("reads the object inside fences and prose", () => {
-    expect(parseJson('Sure:\n```json\n{"minutes": 12, "why": "tests"}\n```')).toEqual({ minutes: 12, why: "tests" })
+    expect(parseJson('Sure:\n```json\n{"minutes": 12, "why": "tests"}\n```', Reply)).toEqual({ minutes: 12, why: "tests" })
   })
 
-  test("returns undefined for no object or bad JSON", () => {
-    expect(parseJson("no json here")).toBeUndefined()
-    expect(parseJson("{minutes: 12}")).toBeUndefined()
-    expect(parseJson("[1, 2]")).toBeUndefined()
+  test("returns undefined for no object, bad JSON or the wrong shape", () => {
+    expect(parseJson("no json here", Reply)).toBeUndefined()
+    expect(parseJson("{minutes: 12}", Reply)).toBeUndefined()
+    expect(parseJson("[1, 2]", Reply)).toBeUndefined()
+    expect(parseJson('{"minutes": "soon", "why": "x"}', Reply)).toBeUndefined()
   })
 })
 
