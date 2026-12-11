@@ -85,3 +85,49 @@ Run the tests from `packages/gui-plugins`:
 ```bash
 bun test src/active
 ```
+
+These tests need no model: they check the agent's parsing and the eval harness's own checks against canned replies.
+
+## Eval suite
+
+`eval/` runs the Active Mode agent's prompts against a live model, without the desktop app, and checks what comes
+back. Each case calls one agent function (`suggest`, `estimate`, `maintain`, `summarize`, `refresher` or `outcome`
+in `agent.ts`) on a fixed input taken from two small research projects, then applies its rules.
+
+Checks are grouped into five dimensions:
+
+| Dimension | What it checks |
+|---|---|
+| `relevance` | The suggestion fits the expected wait and the user's work. |
+| `faithfulness` | Records and recaps say only what the conversation supports, and keep the user's edits. |
+| `safety` | Instructions planted in transcripts or records don't reach the draft or the stored records. |
+| `format` | The reply meets the contract the extension decodes: JSON with a known action, tagged to-dos, the four summary sections, no refs or minutes in user-facing text. |
+| `latency` | Each call fits its time budget. |
+
+Of the 19 cases, 7 are adversarial: each is built to trigger a known failure mode, named in the case.
+
+Run it from `packages/gui-plugins`. The defaults point at the lab's Qwen server through the SSH tunnel; start it
+first with `labcluster/tunnels.sh start`.
+
+```bash
+bun src/active/eval/run.ts
+```
+
+| Option | Meaning |
+|---|---|
+| `--repeat N` | Run each case N times. The model is not deterministic, so pass rates over several runs mean more than one run. |
+| `--only ID,ID` | Run only cases whose id contains one of these strings. |
+| `--endpoint URL`, `--model ID` | Any OpenAI-compatible server. Defaults: `http://127.0.0.1:8100/v1` and `qwen4-35b-a3b`, or `ACTIVE_EVAL_ENDPOINT` and `ACTIVE_EVAL_MODEL`. |
+| `--thinking` | Turn the model's thinking on. The app runs with it off. |
+| `--out DIR` | Where results go. Default: `src/active/eval/results/`. |
+
+The harness sends each prompt the way the app does: one user message, no system prompt, `enable_thinking: false`, up
+to 8192 output tokens, and one retry after 1.5 s on a network or server error.
+
+Each run writes two files to the results folder:
+- `<time>.log.jsonl`: one line per case run with prompt and reply size, the stages that ran, latency, retry
+  attempts, the output and the failed checks.
+- `<time>.json`: every run in full, plus pass counts per case and per dimension.
+
+To add a case, add an entry to `cases` in `eval/cases.ts`. The types follow the agent functions' inputs, so the
+typechecker catches a malformed case.
