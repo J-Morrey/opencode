@@ -28,6 +28,16 @@ const setup: Plugin.MainSetup = (ctx) => {
       await mkdir(path.dirname(file), { recursive: true })
       await writeFile(file, input.text, "utf8")
     },
+    readme: async (project) => {
+      if (!path.isAbsolute(project)) throw new Error(`Not an absolute project folder: ${project}`)
+
+      const text = await readFile(path.join(project, "README.md"), "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null
+        throw error
+      })
+
+      return text === null ? null : text.slice(0, 6000)
+    },
   })
 }
 

@@ -86,10 +86,10 @@ const setup: Plugin.Setup<typeof Active> = (ctx) => {
       const enabled = on(session)
 
       return {
-        label: enabled ? ctx.t("pill.on") : ctx.t("pill.off"),
+        label: enabled ? (model.paused() ? ctx.t("pill.paused") : ctx.t("pill.on")) : ctx.t("pill.off"),
         icon: "bolt",
-        tone: enabled ? "success" : undefined,
-        title: ctx.t("title"),
+        tone: enabled ? (model.paused() ? "warning" : "success") : undefined,
+        title: model.paused() ? ctx.t("pill.pausedTitle", { error: model.health().lastError ?? "" }) : ctx.t("title"),
         rows: [
           {
             id: "toggle",

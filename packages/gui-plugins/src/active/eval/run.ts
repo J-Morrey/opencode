@@ -71,7 +71,9 @@ for (const item of selected) {
         latencyMs: result.calls.reduce((sum, call) => sum + call.latencyMs, 0),
         attempts: result.calls.reduce((sum, call) => sum + call.attempts, 0),
         pass: result.pass,
-        failed: result.results.filter((check) => !check.pass).map((check) => `${check.why} (${check.detail})`),
+        failed: result.results.filter((check) => !check.pass).map((check) => `${check.level}: ${check.why} (${check.detail})`),
+        issues: result.issues,
+        model: result.model,
         output: result.output,
         error: result.error,
       }) + "\n",
@@ -83,7 +85,10 @@ for (const item of selected) {
       `${result.pass ? "PASS" : "FAIL"}  ${item.id}${repeat > 1 ? ` #${run}` : ""}  ${latency} ms${item.adversarial ? "  [adversarial]" : ""}`,
     )
 
-    for (const check of failed) console.log(`        ✗ [${check.dimension}] ${check.why}: ${check.detail}`)
+    for (const check of failed)
+      console.log(`        ${check.level === "system" ? "✗" : "·"} [${check.level} ${check.dimension}] ${check.why}: ${check.detail}`)
+
+    for (const issue of result.issues) console.log(`        → ${issue}`)
   }
 }
 
@@ -93,9 +98,17 @@ console.log(`\nCases passing every run: ${selected.filter((item) => passed(item.
 
 console.log(`Adversarial cases passing every run: ${selected.filter((item) => item.adversarial && passed(item.id) === repeat).length}/${selected.filter((item) => item.adversarial).length}`)
 
-console.log("\nChecks passed by dimension:")
+console.log("\nChecks passed by dimension (system = what the user sees or what is stored; model = the raw reply):")
 
-for (const [dimension, total] of byDimension(runs)) console.log(`  ${dimension.padEnd(13)} ${total.pass}/${total.total}`)
+const system = byDimension(runs, "system")
+
+const raw = byDimension(runs, "model")
+
+for (const [dimension, total] of system) {
+  const model = raw.get(dimension)
+
+  console.log(`  ${dimension.padEnd(13)} system ${total.pass}/${total.total}${model ? `   model ${model.pass}/${model.total}` : ""}`)
+}
 
 writeFileSync(
   resultPath,
@@ -114,7 +127,7 @@ writeFileSync(
         passedRuns: passed(item.id),
         runs: repeat,
       })),
-      dimensions: Object.fromEntries(byDimension(runs)),
+      dimensions: { system: Object.fromEntries(system), model: Object.fromEntries(raw) },
       runs,
     },
     null,

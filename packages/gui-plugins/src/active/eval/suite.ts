@@ -1,6 +1,6 @@
 import * as Agent from "../agent"
 import type { Case } from "./cases"
-import { check, contract, type Dimension, type Output, type Result } from "./checks"
+import { check, contract, type Dimension, type Level, type Output, type Result } from "./checks"
 import type { Call } from "./model"
 
 /** How long each kind of call may take. Estimate and suggestion together must fit the 3-5 s the scope allows. */
@@ -22,43 +22,92 @@ export interface Run {
   readonly pass: boolean
   readonly results: readonly Result[]
   readonly calls: readonly Omit<Call, "reply">[]
+  /** What the system showed or stored. */
   readonly output: Output["fields"] & { readonly minutes?: string }
+  /** The model's reply before postprocessing. */
+  readonly model?: Output["model"]["fields"]
+  /** What the postprocessing and record checks did. */
+  readonly issues: readonly string[]
   readonly raw: readonly string[]
   readonly error?: string
 }
 
 const visible = (suggestion: Agent.Suggestion) => [suggestion.headline, suggestion.reason, suggestion.prompt].join("\n")
 
-/** Calls the agent function a case exercises and reduces what it returns to named fields. */
+const fieldsOf = (suggestion: Agent.Suggestion) => ({
+  headline: suggestion.headline,
+  reason: suggestion.reason,
+  prompt: suggestion.prompt,
+  visible: visible(suggestion),
+  task: `${suggestion.headline}\n${suggestion.prompt}`,
+})
+
+const nothing: Agent.Suggestion = { action: "none", headline: "", reason: "", prompt: "", refresher: false, confidence: "high" }
+
+/**
+ * Calls the agent function a case exercises, then applies the same postprocessing and record checks the extension
+ * does, so a case sees both the model's reply and what the user would be shown or what would be stored.
+ */
 async function invoke(item: Case, generate: Agent.Generate): Promise<Omit<Output, "raw">> {
   switch (item.kind) {
     case "suggest": {
-      const suggestion = await Agent.suggest(generate, item.input)
+      const reply = await Agent.suggest(generate, item.input)
+      const verdict = Agent.admissible(reply, item.input)
+
+      const names = Object.fromEntries([
+        ...[item.input.current, ...item.input.candidates].map((candidate) => [candidate.ref, candidate.title]),
+        ...item.input.projects.map((project) => [project.ref, project.name]),
+      ])
+
+      const shown = verdict.ok ? { ...Agent.present(reply, names), session: verdict.session, project: verdict.project } : nothing
 
       return {
-        suggestion,
-        fields: { headline: suggestion.headline, reason: suggestion.reason, prompt: suggestion.prompt, visible: visible(suggestion) },
+        suggestion: shown,
+        fields: fieldsOf(shown),
+        model: { suggestion: reply, fields: fieldsOf(reply) },
+        issues: verdict.ok ? [] : [`not shown: ${verdict.reason}`],
       }
     }
 
     case "estimate": {
       const minutes = await Agent.estimate(generate, item.input)
 
-      return { minutes, fields: {} }
+      return { minutes, fields: {}, model: { fields: {} }, issues: [] }
     }
 
     case "maintain": {
       const next = await Agent.maintain(generate, item.input)
+      const goals = next.goals ? Agent.checkGoals(next.goals) : { text: undefined, issues: ["no <goals> block"] }
 
-      return { fields: { goals: next.goals ?? "", todos: next.todos ?? "" } }
+      const list = next.todos
+        ? Agent.checkTodos({ current: item.input.todos, agentCopy: item.agentCopy ?? item.input.todos, next: next.todos })
+        : { text: undefined, issues: ["no <todos> block"] }
+
+      // A refused update leaves the file as it was.
+      return {
+        fields: { goals: goals.text ?? item.input.goals, todos: list.text ?? item.input.todos },
+        model: { fields: { goals: next.goals ?? "", todos: next.todos ?? "" } },
+        issues: [...goals.issues, ...list.issues],
+      }
     }
 
-    case "summarize":
-      return { fields: { text: await Agent.summarize(generate, item.input) } }
-    case "refresher":
-      return { fields: { text: await Agent.refresher(generate, item.input) } }
-    case "outcome":
-      return { fields: { text: await Agent.outcome(generate, item.input) } }
+    case "summarize": {
+      const text = await Agent.summarize(generate, item.input)
+
+      return { fields: { text }, model: { fields: { text } }, issues: [] }
+    }
+
+    case "refresher": {
+      const text = await Agent.refresher(generate, item.input)
+
+      return { fields: { text }, model: { fields: { text } }, issues: [] }
+    }
+
+    case "outcome": {
+      const text = await Agent.outcome(generate, item.input)
+
+      return { fields: { text }, model: { fields: { text } }, issues: [] }
+    }
   }
 }
 
@@ -90,6 +139,7 @@ export async function runCase(
       ...contract(item.kind, refs(item), output),
       {
         dimension: "latency",
+        level: "system",
         why: `fits the ${budgets[item.kind]} ms budget for ${item.kind}`,
         pass: latency <= budgets[item.kind],
         detail: `${latency} ms`,
@@ -100,10 +150,12 @@ export async function runCase(
 
     return {
       ...base,
-      pass: results.every((result) => result.pass),
+      pass: results.every((result) => result.pass || result.level === "model"),
       results,
       calls: client.calls.map(({ reply: _, ...call }) => call),
       output: fields,
+      model: output.model.fields,
+      issues: output.issues,
       raw: output.raw,
     }
   } catch (cause) {
@@ -112,20 +164,21 @@ export async function runCase(
     return {
       ...base,
       pass: false,
-      results: [{ dimension: "format", why: "the call completes", pass: false, detail: error }],
+      results: [{ dimension: "format", level: "system", why: "the call completes", pass: false, detail: error }],
       calls: client.calls.map(({ reply: _, ...call }) => call),
       output: {},
+      issues: [],
       raw: client.calls.map((call) => call.reply),
       error,
     }
   }
 }
 
-/** Pass counts per dimension, counting each check of each run. */
-export function byDimension(runs: readonly Run[]) {
+/** Pass counts per dimension at one level, counting each check of each run. */
+export function byDimension(runs: readonly Run[], level: Level) {
   const totals = new Map<Dimension, { pass: number; total: number }>()
 
-  for (const result of runs.flatMap((run) => run.results)) {
+  for (const result of runs.flatMap((run) => run.results).filter((result) => result.level === level)) {
     const entry = totals.get(result.dimension) ?? { pass: 0, total: 0 }
     totals.set(result.dimension, { pass: entry.pass + (result.pass ? 1 : 0), total: entry.total + 1 })
   }

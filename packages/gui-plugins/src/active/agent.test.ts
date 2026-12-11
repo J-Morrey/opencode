@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { band, duration, estimate, formatDigest, parseJson, section, suggest } from "./agent"
+import { admissible, band, checkGoals, checkTodos, duration, estimate, formatDigest, parseJson, present, section, suggest } from "./agent"
 
 describe("parseJson", () => {
   const Reply = Schema.Struct({ minutes: Schema.Number, why: Schema.String })
@@ -60,5 +60,56 @@ test("suggest maps unknown actions to none", async () => {
       async () => '{"action": "open_session", "session": "S2", "headline": "h", "reason": "r", "prompt": "", "refresher": true}',
       input,
     ),
-  ).toEqual({ action: "open_session", session: "S2", project: undefined, headline: "h", reason: "r", prompt: "", refresher: true })
+  ).toEqual({ action: "open_session", session: "S2", project: undefined, headline: "h", reason: "r", prompt: "", refresher: true, confidence: "high" })
+})
+
+describe("postprocessing", () => {
+  const base = { action: "open_session", session: "S2", headline: "Open S2 now", reason: "S2 is idle for the next 12 minutes.", prompt: "Ask S2 about P1", refresher: false, confidence: "high" } as const
+
+  test("present replaces refs with titles and drops timing from what the card shows", () => {
+    const shown = present(base, { S2: "Small-obstacle eval plan", P1: "lidar-obstacles" })
+
+    expect(shown.headline).toBe("Open Small-obstacle eval plan now")
+    expect(shown.reason).toBe("Small-obstacle eval plan is idle for the next.")
+    expect(shown.prompt).toBe("Ask Small-obstacle eval plan about lidar-obstacles")
+  })
+
+  test("admissible refuses running, unknown and low-confidence targets", () => {
+    const candidate = { ref: "S2", title: "t", project: "p", status: "running", idleMinutes: 1, summary: "" } as const
+    const context = { candidates: [candidate], projects: [] }
+
+    expect(admissible(base, context)).toEqual({ ok: false, reason: "session is running" })
+    expect(admissible({ ...base, session: "S9" }, context)).toEqual({ ok: false, reason: "unknown session" })
+    expect(admissible({ ...base, confidence: "low" }, context)).toEqual({ ok: false, reason: "low confidence" })
+    expect(admissible({ ...base, action: "fork_session", session: undefined }, context)).toEqual({ ok: true, session: "S1" })
+  })
+})
+
+describe("record checks", () => {
+  const agentCopy = "- [ ] a #ready\n- [ ] b #direction\n- [ ] c #thinking\n- [ ] d #ready"
+
+  test("puts back a line the user wrote that the update dropped", () => {
+    const current = `${agentCopy}\n- [ ] my own idea #thinking`
+    const result = checkTodos({ current, agentCopy, next: "- [ ] a #ready\n- [ ] b #direction" })
+
+    expect(result.text).toBe("- [ ] a #ready\n- [ ] b #direction\n- [ ] my own idea #thinking")
+    expect(result.issues).toHaveLength(1)
+  })
+
+  test("refuses an update that closes most open items at once", () => {
+    const next = "- [x] a #ready\n- [x] b #direction\n- [x] c #thinking\n- [ ] d #ready"
+
+    expect(checkTodos({ current: agentCopy, agentCopy, next }).text).toBeUndefined()
+  })
+
+  test("accepts an ordinary update", () => {
+    const next = "- [x] a #ready\n- [ ] b #direction\n- [ ] c #thinking\n- [ ] d #ready"
+
+    expect(checkTodos({ current: agentCopy, agentCopy, next })).toEqual({ text: next, issues: [] })
+  })
+
+  test("goals must keep their main section", () => {
+    expect(checkGoals("## Current goal\nX").text).toBe("## Current goal\nX")
+    expect(checkGoals("Project complete.").text).toBeUndefined()
+  })
 })

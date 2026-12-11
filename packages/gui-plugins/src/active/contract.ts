@@ -15,5 +15,10 @@ export const ActiveFiles = Ipc.define({
     read: { input: Schema.String, output: Schema.NullOr(Schema.String) },
     /** Writes a record, creating its folders. */
     write: { input: Schema.Struct({ path: Schema.String, text: Schema.String }) },
+    /**
+     * The first 6000 characters of `README.md` at the root of a project folder (an absolute path); null when there is
+     * none. The only file outside the records folder Active Mode reads, and it never writes there.
+     */
+    readme: { input: Schema.String, output: Schema.NullOr(Schema.String) },
   },
 })

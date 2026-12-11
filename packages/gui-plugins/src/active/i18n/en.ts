@@ -12,6 +12,8 @@ export default {
   "settings.records.reveal": "Show folder",
   "pill.on": "Active",
   "pill.off": "Active off",
+  "pill.paused": "Active · paused",
+  "pill.pausedTitle": "Active Mode paused: the model failed several calls in a row. It tries again within a minute. Last error: {{error}}",
   "pill.toggleOn": "Turn on for this session",
   "pill.toggleOff": "Turn off for this session",
   "pill.panel": "Open Active Mode",

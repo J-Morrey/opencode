@@ -38,3 +38,5 @@ tsconfig.tsbuildinfo
 
 # Legal drafts pending review are kept outside the repository; never copy them in.
 legal-drafts-private/
+packages/gui-plugins/src/active/eval/inject.mode
+packages/gui-plugins/src/active/eval/inject.log

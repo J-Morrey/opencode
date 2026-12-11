@@ -3,6 +3,7 @@ import { uuid } from "@opencode/util/uuid"
 import { createKeyed, type ServerRef, type SessionRef, type SetupContext } from "@opencode/plugin/gui"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import * as Agent from "./agent"
+import { createBreaker, guard, type BreakerState } from "./reliability"
 import { ActiveFiles } from "./contract"
 import type Active from "./index"
 
@@ -149,26 +150,37 @@ export function createActive(ctx: SetupContext<typeof Active>) {
     return refs.find((ref) => ref.builtin) ?? refs.find((ref) => ref.local) ?? refs[0]
   }
 
-  const generate: Agent.Generate = async (prompt, signal) => {
+  // Calls to the Active Mode model share one breaker: after 3 failed calls in a row, Active Mode pauses for a minute
+  // instead of making every prompt wait on a server that is down.
+  const [health, setHealth] = createSignal<BreakerState>({ state: "closed", failures: 0 })
+
+  const breaker = createBreaker({ threshold: 3, cooldownMs: 60_000 }, (state) => {
+    setHealth(state)
+    console.info(`[active] model breaker ${state.state} after ${state.failures} failure(s)${state.lastError ? `: ${state.lastError}` : ""}`)
+  })
+
+  const raw = async (prompt: string, signal: AbortSignal) => {
     const target = local()
 
     if (!target) throw new Error("No server is available for the Active Mode model")
 
-    const call = () =>
-      target.client.experimental.generate.text({ prompt, model: settings.value.model ?? undefined }, { signal })
-
-    // The server's model list can still be loading on the first call after the app sits idle, which fails as
-    // "model not found"; one retry a moment later covers it.
-    const reply = await call().catch(async (cause: unknown) => {
-      if (signal?.aborted) throw cause
-
-      console.warn("[active] model call failed, retrying", cause)
-      await new Promise((done) => setTimeout(done, 1500))
-
-      return call()
-    })
+    const reply = await target.client.experimental.generate.text({ prompt, model: settings.value.model ?? undefined }, { signal })
 
     return reply.text
+  }
+
+  /** The Active Mode model, with the timeout and retry policy of one kind of call. Logs every call. */
+  const generate = guard(raw, breaker, (call) =>
+    (call.outcome === "ok" ? console.info : console.warn)(
+      `[active] call ${call.kind} ${call.outcome} in ${call.latencyMs} ms · ${call.promptChars} chars in, ${call.replyChars} out · ${call.attempts} attempt(s)${call.error ? ` · ${call.error}` : ""}`,
+    ),
+  )
+
+  /** Whether the breaker is holding calls back right now. */
+  const paused = () => {
+    const state = health()
+
+    return state.state === "open" && Date.now() < (state.retryAt ?? 0)
   }
 
   const read = (path: string) => files.read(path).then((text) => text ?? "", () => "")
@@ -300,7 +312,7 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       const text = Agent.formatDigest(fresh, 24_000)
       const summaryPath = paths.summary(key)
       const started = performance.now()
-      const summary = await Agent.summarize(generate, { title: item.title, previous: await read(summaryPath), lines: text })
+      const summary = await Agent.summarize(generate("summarize"), { title: item.title, previous: await read(summaryPath), lines: text })
 
       if (summary) await write(summaryPath, summary)
 
@@ -314,21 +326,31 @@ export function createActive(ctx: SetupContext<typeof Active>) {
         read(paths.agent(todosPath)),
       ])
 
-      const next = await Agent.maintain(generate, {
+      const next = await Agent.maintain(generate("maintain"), {
         project: projectName(item.project),
         session: item.title,
         goals,
         todos,
         edited: { goals: !!goals && goals !== agentGoals, todos: !!todos && todos !== agentTodos },
         lines: text,
+        readme: (await files.readme(item.project).catch(() => null)) ?? "",
+        today: new Date().toLocaleDateString("en-CA"),
       })
 
-      // A user edit made while the model worked wins: write only over what the model read.
-      if (next.goals && (await read(goalsPath)) === goals)
-        await Promise.all([write(goalsPath, next.goals + "\n"), write(paths.agent(goalsPath), next.goals + "\n")])
+      // Write-time validation, in code: keep the user's lines, refuse mass closures and malformed goals.
+      const goalsCheck = next.goals ? Agent.checkGoals(next.goals) : undefined
+      const todosCheck = next.todos ? Agent.checkTodos({ current: todos, agentCopy: agentTodos, next: next.todos }) : undefined
 
-      if (next.todos && (await read(todosPath)) === todos)
-        await Promise.all([write(todosPath, next.todos + "\n"), write(paths.agent(todosPath), next.todos + "\n")])
+      for (const issue of [...(goalsCheck?.issues ?? []), ...(todosCheck?.issues ?? [])])
+        console.warn(`[active] record check for "${item.title}": ${issue}`)
+
+      // A user edit made while the model worked wins: write only over what the model read.
+      if (goalsCheck?.text && (await read(goalsPath)) === goals)
+        await Promise.all([write(goalsPath, goalsCheck.text + "\n"), write(paths.agent(goalsPath), goalsCheck.text + "\n")])
+
+      if (todosCheck?.text && (await read(todosPath)) === todos)
+        // The agent's copy keeps the model's own text, so a restored user line still reads as the user's next time.
+        await Promise.all([write(todosPath, todosCheck.text + "\n"), write(paths.agent(todosPath), (next.todos ?? "") + "\n")])
 
       const last = fresh.at(-1)?.id
 
@@ -404,10 +426,18 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       return
     }
 
+    if (paused()) {
+      console.info("[active] suggestion skipped: the Active Mode model is paused")
+
+      return
+    }
+
     suggesting?.abort()
     const controller = new AbortController()
     suggesting = controller
-    const signal = AbortSignal.any([ctx.signal, controller.signal])
+    // The whole suggestion gets 10 s; past that it no longer fits the wait it was made for.
+    const expiry = AbortSignal.timeout(10_000)
+    const signal = AbortSignal.any([ctx.signal, controller.signal, expiry])
     const thinking: Card = { kind: "thinking", id: uuid(), origin: key }
     setCards((list) => [...list.filter((card) => card.kind !== "thinking" && card.kind !== "suggestion"), thinking])
 
@@ -419,7 +449,8 @@ export function createActive(ctx: SetupContext<typeof Active>) {
 
       const lines = await transcript(key)
       const recent = Agent.formatDigest(lines.slice(0, -1), 6000)
-      const minutes = await Agent.estimate(generate, { prompt, context: recent }, signal)
+      // A failed estimate falls back to the middle of the scope's bands rather than dropping the suggestion.
+      const minutes = await Agent.estimate(generate("estimate"), { prompt, context: recent }, signal).catch(() => 5)
       const others = await candidates(key)
 
       const projectDirs = [item.project, ...others.map((entry) => record(entry.key)?.project ?? "")]
@@ -439,7 +470,7 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       )
 
       const suggestion = await Agent.suggest(
-        generate,
+        generate("suggest"),
         {
           prompt,
           minutes,
@@ -458,6 +489,13 @@ export function createActive(ctx: SetupContext<typeof Active>) {
         signal,
       )
 
+      if (expiry.aborted) {
+        console.warn("[active] suggestion dropped: no answer within 10 s")
+        dismiss(thinking.id)
+
+        return
+      }
+
       if (signal.aborted) return
 
       const ms = Date.now() - sent
@@ -467,8 +505,10 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       )
       replace(thinking.id, resolve(key, item.server, suggestion, others, projects, ms))
     })().catch((cause: unknown) => {
-      if (signal.aborted) return
-      console.warn("[active] suggestion failed", cause)
+      // A newer prompt replaced this suggestion; it owns the card now.
+      if (controller.signal.aborted || ctx.signal.aborted) return
+
+      console.warn(expiry.aborted ? "[active] suggestion dropped: no answer within 10 s" : "[active] suggestion failed", cause)
       dismiss(thinking.id)
     })
   }
@@ -482,57 +522,75 @@ export function createActive(ctx: SetupContext<typeof Active>) {
     projects: readonly { dir: string; context: Agent.ProjectContext }[],
     ms: number,
   ): Card | undefined => {
+    const current = record(origin)
+
+    const verdict = Agent.admissible(suggestion, {
+      candidates: others.map((entry) => entry.candidate),
+      projects: projects.map((entry) => entry.context),
+    })
+
+    if (!verdict.ok) {
+      if (verdict.reason !== "none") console.info(`[active] suggestion not shown: ${verdict.reason}`)
+
+      return undefined
+    }
+
+    // Leaked refs become the titles they stand for; timing leaves the headline and reason.
+    const names = {
+      S1: current?.title ?? "this session",
+      ...Object.fromEntries(others.map((entry) => [entry.candidate.ref, entry.candidate.title])),
+      ...Object.fromEntries(projects.map((entry) => [entry.context.ref, entry.context.name])),
+    }
+
+    const shown = Agent.present(suggestion, names)
+
     const card = (target: Target): Card => ({
       kind: "suggestion",
       id: uuid(),
       origin,
-      headline: suggestion.headline || target.name,
-      reason: suggestion.reason,
+      headline: shown.headline || target.name,
+      reason: shown.reason,
       target,
       ms,
     })
 
-    if (suggestion.action === "fork_session") {
-      const key = suggestion.session === "S1" || !suggestion.session ? origin : others.find((entry) => entry.candidate.ref === suggestion.session)?.key
+    if (shown.action === "fork_session") {
+      const key = verdict.session === "S1" ? origin : others.find((entry) => entry.candidate.ref === verdict.session)?.key
       const item = key ? record(key) : undefined
 
       if (!key || !item) return
 
-      return card({ action: "fork_session", key, server: item.server, name: item.title, prompt: suggestion.prompt, refresher: false })
+      return card({ action: "fork_session", key, server: item.server, name: item.title, prompt: shown.prompt, refresher: false })
     }
 
-    if (suggestion.action === "open_session") {
-      const entry = others.find((other) => other.candidate.ref === suggestion.session)
+    if (shown.action === "open_session") {
+      const entry = others.find((other) => other.candidate.ref === verdict.session)
       const item = entry && record(entry.key)
 
-      if (!entry || !item || entry.candidate.status === "running") return
+      if (!entry || !item) return
 
       return card({
         action: "open_session",
         key: entry.key,
         server: item.server,
         name: item.title,
-        prompt: suggestion.prompt,
-        refresher: suggestion.refresher,
+        prompt: shown.prompt,
+        refresher: shown.refresher,
       })
     }
 
-    if (suggestion.action === "new_session") {
-      const project = projects.find((entry) => entry.context.ref === suggestion.project) ?? projects[0]
+    const project = projects.find((entry) => entry.context.ref === verdict.project)
 
-      if (!project) return
+    if (!project) return
 
-      return card({
-        action: "new_session",
-        directory: project.dir,
-        server: serverID,
-        name: project.context.name,
-        prompt: suggestion.prompt,
-        refresher: false,
-      })
-    }
-
-    return undefined
+    return card({
+      action: "new_session",
+      directory: project.dir,
+      server: serverID,
+      name: project.context.name,
+      prompt: shown.prompt,
+      refresher: false,
+    })
   }
 
   /** Takes the user where an accepted suggestion points. Rechecks that the destination still qualifies. */
@@ -635,7 +693,7 @@ export function createActive(ctx: SetupContext<typeof Active>) {
     const lines = await transcript(key)
     const prompt = lines.findLast((line) => line.role === "user")?.text ?? ""
     const result = lines.findLast((line) => line.role === "assistant")?.text ?? ""
-    const line = await Agent.outcome(generate, { prompt, result }, ctx.signal).catch(() => undefined)
+    const line = await Agent.outcome(generate("outcome"), { prompt, result }, ctx.signal).catch(() => undefined)
 
     if (line) setCards((list) => list.map((item) => (item.id === card.id && item.kind === "return" ? { ...item, line } : item)))
   }
@@ -733,7 +791,7 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       const lines = await transcript(card.key)
 
       const text = await Agent.refresher(
-        generate,
+        generate("refresher"),
         {
           title: item.title,
           awayMinutes: card.away,
@@ -841,6 +899,9 @@ export function createActive(ctx: SetupContext<typeof Active>) {
   return {
     cards,
     visible,
+    /** The model breaker's state, for the pill and the panel. */
+    health,
+    paused,
     revision,
     record,
     active,
