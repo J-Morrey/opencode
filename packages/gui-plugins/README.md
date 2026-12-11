@@ -851,6 +851,7 @@ export const builtins = compose({
   sources,
   goal,
   "mcp-app": mcpApp,
+  active: { ...active, mainEntry: () => import("./active/main") },
 })
 ```
 
@@ -877,6 +878,7 @@ export const builtins = compose({
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
   goal: { ...goal, windowEntry: eager(goalRenderer) },
   "mcp-app": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },
+  active: { ...active, windowEntry: eager(activeRenderer) },
 })
 ```
 
