@@ -36,6 +36,7 @@ export default {
   "card.refresher.loading": "Writing your refresher…",
   "card.refresher.failed": "The refresher could not be written.",
   "card.close": "Close",
+  "card.retry": "Try again",
   "panel.title": "Active Mode",
   "panel.session": "This session",
   "panel.session.description": "Included in suggestions, refreshers and return offers.",

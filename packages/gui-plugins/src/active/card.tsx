@@ -128,6 +128,11 @@ export default function ActiveCard(props: { model: ActiveModel }) {
                         </Show>
                       </div>
                       <div data-slot="active-actions">
+                        <Show when={recap().status === "failed"}>
+                          <ui.Button size="small" variant="ghost" onClick={() => void props.model.recap(recap())}>
+                            {ctx.t("card.retry")}
+                          </ui.Button>
+                        </Show>
                         <ui.Button size="small" variant="contrast" onClick={() => props.model.dismiss(recap().id)}>
                           {ctx.t("card.close")}
                         </ui.Button>

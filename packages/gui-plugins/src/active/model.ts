@@ -154,10 +154,19 @@ export function createActive(ctx: SetupContext<typeof Active>) {
 
     if (!target) throw new Error("No server is available for the Active Mode model")
 
-    const reply = await target.client.experimental.generate.text(
-      { prompt, model: settings.value.model ?? undefined },
-      { signal },
-    )
+    const call = () =>
+      target.client.experimental.generate.text({ prompt, model: settings.value.model ?? undefined }, { signal })
+
+    // The server's model list can still be loading on the first call after the app sits idle, which fails as
+    // "model not found"; one retry a moment later covers it.
+    const reply = await call().catch(async (error: unknown) => {
+      if (signal?.aborted) throw error
+
+      console.warn("[active] model call failed, retrying", error)
+      await new Promise((done) => setTimeout(done, 1500))
+
+      return call()
+    })
 
     return reply.text
   }
@@ -733,7 +742,8 @@ export function createActive(ctx: SetupContext<typeof Active>) {
       )
 
       replace(card.id, { ...card, status: "ready", text })
-    } catch {
+    } catch (error) {
+      console.warn("[active] refresher failed", error)
       replace(card.id, { ...card, status: "failed" })
     }
   }
